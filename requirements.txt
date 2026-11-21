@@ -1,0 +1,11 @@
+yfinance
+pandas
+numpy
+xgboost
+lightgbm
+scikit-learn
+streamlit
+plotly
+python-dotenv
+pydantic
+pytest
