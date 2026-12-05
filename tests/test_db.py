@@ -51,7 +51,7 @@ def test_insert_and_read_decisions_and_transactions(temp_db):
         "action": "BUY",
         "tokens": 42.0,
         "predicted_return": 0.025,
-        "confidence": 0.85,
+        "rank_pct": 0.85,
         "reasoning": "Strong breakout pattern on daily chart with volume spike.",
         "model_version": "v1.0.0",
         "features_json": '{"rsi": 62.5, "macd": 1.2}',
@@ -71,7 +71,7 @@ def test_insert_and_read_decisions_and_transactions(temp_db):
     assert saved_decision is not None
     assert saved_decision["symbol"] == "RELIANCE.NS"
     assert saved_decision["action"] == "BUY"
-    assert saved_decision["confidence"] == 0.85
+    assert saved_decision["rank_pct"] == 0.85
     assert saved_decision["features_json"] == '{"rsi": 62.5, "macd": 1.2}'
 
     # Insert into transactions referencing decision_id
@@ -104,3 +104,47 @@ def test_insert_and_read_decisions_and_transactions(temp_db):
     assert saved_tx["qty"] == 10.0
     assert saved_tx["entry_price"] == 2500.0
     assert saved_tx["pnl"] == 475.0
+
+
+def test_migrate_confidence_to_rank_pct_preserves_data(temp_db):
+    """Verify safe migration from legacy decisions.confidence to decisions.rank_pct."""
+    conn = db.get_conn(temp_db)
+    with conn:
+        conn.execute("""
+            CREATE TABLE decisions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                date TEXT,
+                symbol TEXT,
+                action TEXT,
+                tokens REAL,
+                predicted_return REAL,
+                confidence REAL,
+                reasoning TEXT,
+                model_version TEXT,
+                features_json TEXT,
+                reflection TEXT,
+                created_at TEXT
+            );
+        """)
+        conn.execute(
+            """
+            INSERT INTO decisions (date, symbol, action, tokens, predicted_return, confidence, reasoning)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            ("2026-10-23", "INFY.NS", "BUY", 0.4, 0.015, 0.92, "Legacy row"),
+        )
+    conn.close()
+
+    # Running init_db must migrate confidence -> rank_pct and keep existing data
+    db.init_db(temp_db)
+
+    conn = db.get_conn(temp_db)
+    cols = [r["name"] for r in conn.execute("PRAGMA table_info(decisions)").fetchall()]
+    row = conn.execute("SELECT * FROM decisions WHERE symbol = 'INFY.NS'").fetchone()
+    conn.close()
+
+    assert "rank_pct" in cols
+    assert "confidence" not in cols
+    assert row is not None
+    assert row["rank_pct"] == 0.92
+    assert row["reasoning"] == "Legacy row"

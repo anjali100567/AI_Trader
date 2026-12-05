@@ -1,0 +1,65 @@
+name: Morning Decision Engine
+
+on:
+  schedule:
+    # 9:00 IST = 03:30 UTC, Monday through Friday
+    - cron: '30 3 * * 1-5'
+  workflow_dispatch:
+
+concurrency:
+  group: trading-db-access
+  cancel-in-progress: false
+
+jobs:
+  morning:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Ingestion update & Morning Decide (with 3-attempt retry)
+        run: |
+          set -e
+          MAX_ATTEMPTS=3
+          for i in $(seq 1 $MAX_ATTEMPTS); do
+            echo "Attempt $i of $MAX_ATTEMPTS: Ingesting latest prices..."
+            if python -m ingest.fetcher --update; then
+              echo "Ingest succeeded. Running morning decide..."
+              python -m agent.decide
+              exit 0
+            else
+              echo "Ingestion failed or price bars missing."
+              if [ $i -lt $MAX_ATTEMPTS ]; then
+                echo "Waiting 10 minutes before retry..."
+                sleep 600
+              fi
+            fi
+          done
+          echo "All $MAX_ATTEMPTS ingestion attempts failed. Aborting to avoid partial data."
+          exit 1
+
+      - name: Commit & push database changes
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git pull --rebase origin main
+          git add data/trader.db
+          if git diff --staged --quiet; then
+            echo "No database changes to commit."
+          else
+            git commit -m "Auto: Morning decisions [skip ci]"
+            git push origin main
+          fi

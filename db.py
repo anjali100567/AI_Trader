@@ -17,7 +17,8 @@ def get_conn(db_path: Optional[str] = None) -> sqlite3.Connection:
 
 def init_db(db_path: Optional[str] = None) -> None:
     """
-    Initializes the database schema if tables do not already exist.
+    Initializes the database schema if tables do not already exist,
+    and safely migrates existing tables if needed.
     This function is idempotent.
     """
     conn = get_conn(db_path)
@@ -42,7 +43,7 @@ def init_db(db_path: Optional[str] = None) -> None:
                     action TEXT,
                     tokens REAL,
                     predicted_return REAL,
-                    confidence REAL,
+                    rank_pct REAL,
                     reasoning TEXT,
                     model_version TEXT,
                     features_json TEXT,
@@ -88,7 +89,30 @@ def init_db(db_path: Optional[str] = None) -> None:
                     impact TEXT,
                     reason TEXT
                 );
+
+                CREATE TABLE IF NOT EXISTS model_health (
+                    date TEXT,
+                    model_version TEXT,
+                    live_ic REAL,
+                    rolling_ic_20d REAL,
+                    hit_rate REAL,
+                    n_preds INTEGER,
+                    PRIMARY KEY (date, model_version)
+                );
+
+                CREATE TABLE IF NOT EXISTS daily_log (
+                    date TEXT PRIMARY KEY,
+                    summary TEXT,
+                    created_at TEXT
+                );
             """)
+
+            # Safe migration: if decisions table was created previously with 'confidence', rename to 'rank_pct'
+            cur = conn.cursor()
+            cur.execute("PRAGMA table_info(decisions);")
+            columns = [col["name"] for col in cur.fetchall()]
+            if "confidence" in columns and "rank_pct" not in columns:
+                conn.execute("ALTER TABLE decisions RENAME COLUMN confidence TO rank_pct;")
     finally:
         conn.close()
 

@@ -5,7 +5,7 @@ import pandas as pd
 
 import config
 import db
-from features.builder import build_features, load_symbol_prices
+from features.builder import add_cross_sectional_features, build_features, load_symbol_prices
 
 logging.basicConfig(
     level=logging.INFO,
@@ -22,8 +22,8 @@ def build_all(
     db_path: Optional[str] = None,
 ) -> pd.DataFrame:
     """
-    Builds features for all symbols and concatenates them into one DataFrame
-    with columns [date, symbol, ...features, target_next_ret].
+    Builds features for all symbols, calculates cross-sectional features,
+    and concatenates them into one DataFrame.
     Optionally saves the result to data/features.parquet.
     """
     target_symbols = list(symbols or config.NIFTY50_SYMBOLS)
@@ -59,6 +59,9 @@ def build_all(
     combined_df = pd.concat(all_dfs, ignore_index=True)
     # Sort for deterministic ordering by date and symbol
     combined_df = combined_df.sort_values(by=["date", "symbol"]).reset_index(drop=True)
+
+    # Compute cross-sectional ranks per date
+    combined_df = add_cross_sectional_features(combined_df)
 
     if save_parquet:
         out_path.parent.mkdir(parents=True, exist_ok=True)

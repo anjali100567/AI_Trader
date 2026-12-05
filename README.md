@@ -26,7 +26,7 @@ ai-trader/
 ### Database Schema (SQLite)
 The application uses SQLite without an ORM for transparent, portable, and low-latency access:
 - **`prices`**: Historical OHLCV data per symbol and date.
-- **`decisions`**: Trade recommendation logs, model confidence, tokens, rationale, and feature snapshots.
+- **`decisions`**: Trade recommendation logs, rank percentile (`rank_pct`), tokens, rationale, and feature snapshots.
 - **`transactions`**: Executed paper trades, position changes, fees, slippage, and realized PnL.
 - **`portfolio_daily`**: Daily snapshot of cash, equity holdings, total NAV, and Nifty benchmark.
 - **`model_runs`**: Trained model checkpoints, metadata, metrics, and deployment status.

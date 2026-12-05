@@ -1,0 +1,11 @@
+{
+  "version": "xgb_v2_20261122_142911",
+  "train_end_date": "2026-09-04",
+  "promoted_at": "2026-12-05T09:03:25.562797",
+  "metrics": {
+    "overall_ic": 0.0293369876186661,
+    "overall_directional_accuracy": 0.49512279488066413,
+    "overall_rmse": 0.014111973101454879,
+    "target_col": "target_excess_ret_1d"
+  }
+}
