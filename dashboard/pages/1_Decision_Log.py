@@ -25,9 +25,12 @@ if dec_df.empty:
 
 dec_df = dec_df.copy()
 dec_df["outcome_label"] = dec_df["outcome"].apply(format_outcome)
+dec_df["timing"] = dec_df["late"].apply(
+    lambda x: "LATE" if pd.notna(x) and int(x) == 1 else "On time"
+)
 
 # Filters
-f1, f2, f3 = st.columns(3)
+f1, f2, f3, f4 = st.columns(4)
 all_dates = sorted(dec_df["date"].astype(str).unique(), reverse=True)
 selected_dates = f1.multiselect("Filter by Date", options=all_dates, default=[])
 
@@ -37,6 +40,8 @@ selected_symbols = f2.multiselect("Filter by Symbol", options=all_symbols, defau
 all_actions = sorted(dec_df["action"].astype(str).unique())
 selected_actions = f3.multiselect("Filter by Action", options=all_actions, default=[])
 
+timing_filter = f4.selectbox("Timing", options=["All", "LATE", "On time"])
+
 filtered = dec_df.copy()
 if selected_dates:
     filtered = filtered[filtered["date"].astype(str).isin(selected_dates)]
@@ -44,6 +49,8 @@ if selected_symbols:
     filtered = filtered[filtered["symbol"].astype(str).isin(selected_symbols)]
 if selected_actions:
     filtered = filtered[filtered["action"].astype(str).isin(selected_actions)]
+if timing_filter != "All":
+    filtered = filtered[filtered["timing"] == timing_filter]
 
 st.caption(f"Showing {len(filtered)} of {len(dec_df)} decisions (newest first).")
 
@@ -52,12 +59,12 @@ if filtered.empty:
 else:
     display_df = filtered[
         [
-            "date", "mode", "symbol", "action", "rank_pct",
+            "date", "mode", "timing", "symbol", "action", "rank_pct",
             "predicted_return", "model_version", "outcome_label",
             "realized_pnl", "realized_ret", "reasoning",
         ]
     ].copy()
-    display_df = display_df.rename(columns={"outcome_label": "outcome"})
+    display_df = display_df.rename(columns={"outcome_label": "outcome", "timing": "late"})
     display_df["rank_pct"] = display_df["rank_pct"].apply(lambda x: f"{float(x):.1%}" if pd.notna(x) else "—")
     display_df["predicted_return"] = display_df["predicted_return"].apply(
         lambda x: f"{float(x):+.2%}" if pd.notna(x) else "—"
@@ -76,12 +83,18 @@ else:
         rank_str = f"{float(row['rank_pct']):.1%}" if pd.notna(row["rank_pct"]) else "N/A"
         pnl_str = f" | P&L: ₹{float(row['realized_pnl']):+,.2f}" if pd.notna(row.get("realized_pnl")) else ""
         ret_str = f" ({float(row['realized_ret']):+.2%})" if pd.notna(row.get("realized_ret")) else ""
+        late_tag = " · LATE" if row["timing"] == "LATE" else ""
         label = (
-            f"{row['date']} [{row['mode']}] · {row['action']} · {row['symbol']} · "
+            f"{row['date']} [{row['mode']}{late_tag}] · {row['action']} · {row['symbol']} · "
             f"Pred: {pred_str} · Rank: {rank_str} · Outcome: {row['outcome_label']}{pnl_str}{ret_str}"
         )
         with st.expander(label, expanded=False):
-            st.markdown(f"**Model:** `{row['model_version']}` &nbsp;|&nbsp; **Reasoning:** {row['reasoning']}")
+            st.markdown(
+                f"**Model:** `{row['model_version']}` &nbsp;|&nbsp; "
+                f"**Created (IST):** `{row.get('created_at', 'N/A')}` &nbsp;|&nbsp; "
+                f"**Timing:** `{row['timing']}`\n\n"
+                f"**Reasoning:** {row['reasoning']}"
+            )
             if row.get("reflection"):
                 st.markdown(f"**Reflection:** `{row['reflection']}`")
             raw_json = row.get("features_json") or "{}"

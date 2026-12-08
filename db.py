@@ -56,6 +56,7 @@ def init_db(db_path: Optional[str] = None) -> None:
                     outcome TEXT,
                     realized_pnl REAL,
                     realized_ret REAL,
+                    late INTEGER DEFAULT 0,
                     created_at TEXT
                 );
 
@@ -122,13 +123,25 @@ def init_db(db_path: Optional[str] = None) -> None:
             if "confidence" in columns and "rank_pct" not in columns:
                 conn.execute("ALTER TABLE decisions RENAME COLUMN confidence TO rank_pct;")
 
-            # Safe migration: add outcome, realized_pnl, realized_ret columns if missing
+            # Safe migration: add outcome, realized_pnl, realized_ret, late columns if missing
             if "outcome" not in columns:
                 conn.execute("ALTER TABLE decisions ADD COLUMN outcome TEXT;")
             if "realized_pnl" not in columns:
                 conn.execute("ALTER TABLE decisions ADD COLUMN realized_pnl REAL;")
             if "realized_ret" not in columns:
                 conn.execute("ALTER TABLE decisions ADD COLUMN realized_ret REAL;")
+            if "late" not in columns:
+                conn.execute("ALTER TABLE decisions ADD COLUMN late INTEGER DEFAULT 0;")
+                # Mark existing live decisions created after 09:15 as late
+                live_rows = conn.execute(
+                    "SELECT id, date, created_at FROM decisions WHERE date >= ? AND created_at IS NOT NULL",
+                    (config.LIVE_START_DATE,),
+                ).fetchall()
+                for lr in live_rows:
+                    ts = str(lr["created_at"])
+                    d_str = str(lr["date"])
+                    if ts[:10] > d_str or (ts[:10] == d_str and ts[11:16] > "09:15"):
+                        conn.execute("UPDATE decisions SET late = 1 WHERE id = ?", (lr["id"],))
 
             # Migrate structured "outcome=..., realized_pnl=..., ret=..." strings from reflection
             rows = conn.execute(

@@ -1,12 +1,11 @@
 import argparse
-from datetime import datetime
 import logging
 from typing import Any, Dict, List, Optional
 import pandas as pd
 
 import config
 import db
-from agent.calendar import is_trading_day
+from agent.calendar import is_trading_day, today_ist
 
 logging.basicConfig(
     level=logging.INFO,
@@ -78,7 +77,6 @@ def get_base_nifty_price(
             if p_row and p_row["close"] is not None:
                 return float(p_row["close"])
 
-            # Fallback to nearest prior Nifty close on or before base_date
             cur.execute(
                 "SELECT close FROM prices WHERE symbol = ? AND date <= ? ORDER BY date DESC LIMIT 1",
                 (config.BENCHMARK, base_date),
@@ -154,62 +152,91 @@ def migrate_nifty_rebase(
         conn.close()
 
 
-def run_evening(
-    date: Optional[str] = None,
+def _prices_exist_for_date(
+    date_str: str,
+    buy_decisions: List[Any],
+    db_path: Optional[str] = None,
+) -> bool:
+    """
+    Checks whether required price bars exist for date_str before settling:
+    - If there are BUY decisions, every BUY symbol must have valid open and close on date_str.
+    - For NO_TRADE days, prices must contain at least one bar (benchmark or stock) on date_str.
+    """
+    if buy_decisions:
+        for dec in buy_decisions:
+            sym = dec["symbol"]
+            price_row = db.fetch_one(
+                "SELECT open, close FROM prices WHERE symbol = ? AND date = ?",
+                (sym, date_str),
+                db_path=db_path,
+            )
+            if (
+                not price_row
+                or price_row["open"] is None
+                or price_row["close"] is None
+                or float(price_row["open"]) <= 0
+                or float(price_row["close"]) <= 0
+            ):
+                logger.warning(
+                    f"Price bar missing or invalid for {sym} on {date_str}; "
+                    "leaving day unsettled to avoid partial data."
+                )
+                return False
+        return True
+
+    # NO_TRADE day: verify day's market prices have been ingested
+    any_bar = db.fetch_one(
+        "SELECT 1 AS ok FROM prices WHERE date = ? LIMIT 1",
+        (date_str,),
+        db_path=db_path,
+    )
+    if not any_bar:
+        logger.warning(f"No price bars present for {date_str} yet; leaving NO_TRADE day pending.")
+        return False
+    return True
+
+
+def _settle_single_date(
+    date_str: str,
     db_path: Optional[str] = None,
     fee_pct: float = config.FEE_PCT,
     slippage_pct: float = config.SLIPPAGE_PCT,
     starting_cash: float = config.STARTING_CASH,
-) -> Dict[str, Any]:
+) -> Optional[Dict[str, Any]]:
     """
-    Evening execution engine:
-    1. Checks calendar.
-    2. Loads decisions for the date.
-    3. Idempotency check: if portfolio_daily already exists for today_str, returns existing state.
-    4. If NO_TRADE, carries forward previous cash and portfolio value, updates rebased nifty_value.
-    5. For BUY decisions:
-       - Fetches today's actual open and close from prices table.
-       - Buys at open (adjusted for slippage + fees), sells at close (adjusted for slippage + fees).
-       - Inserts into transactions table linked by decision_id.
-       - Computes realized PnL and updates decisions outcome ('WIN'/'LOSS') and reflection.
-    6. Saves updated portfolio state to portfolio_daily table with nifty_value rebased
-       to starting_cash on the portfolio's first day.
+    Idempotently settles a single trading date if its decisions and price bars exist.
+    Returns None if price bars are missing (leaving DB untouched).
     """
-    today_str = date or datetime.now().strftime("%Y-%m-%d")
-    mode = config.get_mode_label(today_str)
+    mode = config.get_mode_label(date_str)
 
-    if not is_trading_day(today_str):
-        logger.info(f"Evening execute skipped: {today_str} is not an active trading day.")
-        return {}
+    if not is_trading_day(date_str):
+        logger.info(f"Settlement skipped: {date_str} is not an active trading day.")
+        return None
 
-    db.init_db(db_path)
     decisions = db.fetch_all(
         "SELECT * FROM decisions WHERE date = ?",
-        (today_str,),
-        db_path=db_path
+        (date_str,),
+        db_path=db_path,
     )
-
     if not decisions:
-        logger.warning(f"No decisions found for {today_str}. Run morning decide first.")
-        return {}
+        logger.warning(f"No decisions found for {date_str}. Run morning decide first.")
+        return None
 
-    # Strict idempotency: if portfolio_daily snapshot already exists for today_str,
-    # avoid duplicate transactions or overwriting state.
     existing_pf = db.fetch_one(
         "SELECT * FROM portfolio_daily WHERE date = ?",
-        (today_str,),
+        (date_str,),
         db_path=db_path,
     )
     existing_txs = db.fetch_all(
         "SELECT * FROM transactions WHERE date = ?",
-        (today_str,),
+        (date_str,),
         db_path=db_path,
     )
     if existing_pf:
-        logger.info(f"[{mode}] Portfolio already executed for {today_str}. Skipping re-execution.")
-        prior_state = get_latest_portfolio_state(today_str, db_path=db_path, starting_cash=starting_cash)
+        logger.info(f"[{mode}] Portfolio already executed for {date_str}. Skipping re-execution.")
+        prior_state = get_latest_portfolio_state(date_str, db_path=db_path, starting_cash=starting_cash)
         return {
-            "date": today_str,
+            "date": date_str,
             "mode": mode,
             "total_value": float(existing_pf["total_value"]),
             "day_pnl": float(existing_pf["total_value"]) - prior_state["total_value"],
@@ -217,29 +244,36 @@ def run_evening(
             "transactions": [dict(t) for t in existing_txs],
         }
 
-    # Get prior portfolio state
-    prior_state = get_latest_portfolio_state(today_str, db_path=db_path, starting_cash=starting_cash)
-    current_cash = prior_state["total_value"]  # previous total value is all cash at open
-    base_nifty = get_base_nifty_price(today_str=today_str, db_path=db_path)
+    buy_decisions = [d for d in decisions if d["action"] == "BUY"]
 
-    # Fetch today's (or most recent prior) Nifty close to calculate benchmark rebased value
+    # Ensure required price bars exist before mutating DB
+    if not existing_txs and not _prices_exist_for_date(date_str, buy_decisions, db_path=db_path):
+        return None
+
+    prior_state = get_latest_portfolio_state(date_str, db_path=db_path, starting_cash=starting_cash)
+    current_cash = prior_state["total_value"]
+    base_nifty = get_base_nifty_price(today_str=date_str, db_path=db_path)
+
     conn = db.get_conn(db_path)
     try:
         cur = conn.cursor()
         cur.execute(
             "SELECT close FROM prices WHERE symbol = ? AND date <= ? ORDER BY date DESC LIMIT 1",
-            (config.BENCHMARK, today_str),
+            (config.BENCHMARK, date_str),
         )
         nifty_row = cur.fetchone()
         today_nifty_close = float(nifty_row["close"]) if nifty_row else base_nifty
     finally:
         conn.close()
 
-    today_nifty_value = float(starting_cash) * (today_nifty_close / base_nifty) if base_nifty > 0 else float(starting_cash)
+    today_nifty_value = (
+        float(starting_cash) * (today_nifty_close / base_nifty)
+        if base_nifty > 0
+        else float(starting_cash)
+    )
 
-    buy_decisions = [d for d in decisions if d["action"] == "BUY"]
     total_day_pnl = 0.0
-    transactions_created = []
+    transactions_created: List[Dict[str, Any]] = []
 
     if buy_decisions and not existing_txs:
         for dec in buy_decisions:
@@ -250,13 +284,9 @@ def run_evening(
 
             price_row = db.fetch_one(
                 "SELECT open, close FROM prices WHERE symbol = ? AND date = ?",
-                (sym, today_str),
+                (sym, date_str),
                 db_path=db_path,
             )
-
-            if not price_row or not price_row["open"] or not price_row["close"]:
-                logger.warning(f"No price data found for {sym} on {today_str}. Skipping execution.")
-                continue
 
             raw_open = float(price_row["open"])
             raw_close = float(price_row["close"])
@@ -280,7 +310,7 @@ def run_evening(
 
             tx_row = {
                 "decision_id": dec_id,
-                "date": today_str,
+                "date": date_str,
                 "symbol": sym,
                 "side": "BUY",
                 "qty": qty,
@@ -294,7 +324,6 @@ def run_evening(
             tx_row["id"] = tx_id
             transactions_created.append(tx_row)
 
-            # Update decision with structured outcome, realized_pnl, and realized_ret
             conn = db.get_conn(db_path)
             try:
                 with conn:
@@ -320,7 +349,7 @@ def run_evening(
     new_total_value = current_cash + total_day_pnl
 
     portfolio_record = {
-        "date": today_str,
+        "date": date_str,
         "cash": new_total_value,
         "holdings_value": 0.0,
         "total_value": new_total_value,
@@ -341,12 +370,12 @@ def run_evening(
         conn.close()
 
     logger.info(
-        f"[{mode}] Portfolio snapshot for {today_str}: Total NAV=₹{new_total_value:,.2f} "
+        f"[{mode}] Portfolio snapshot for {date_str}: Total NAV=₹{new_total_value:,.2f} "
         f"(Day PnL: ₹{total_day_pnl:+,.2f}) | Nifty Benchmark=₹{today_nifty_value:,.2f}"
     )
 
     return {
-        "date": today_str,
+        "date": date_str,
         "mode": mode,
         "total_value": new_total_value,
         "day_pnl": total_day_pnl,
@@ -355,15 +384,113 @@ def run_evening(
     }
 
 
+def get_pending_decision_dates(
+    up_to_date: str,
+    db_path: Optional[str] = None,
+) -> List[str]:
+    """
+    Returns distinct decision dates <= up_to_date that do not yet have a
+    portfolio_daily row, ordered chronologically.
+    """
+    rows = db.fetch_all(
+        """
+        SELECT DISTINCT d.date AS d_date
+        FROM decisions d
+        LEFT JOIN portfolio_daily p ON d.date = p.date
+        WHERE p.date IS NULL AND d.date <= ?
+        ORDER BY d.date ASC
+        """,
+        (up_to_date,),
+        db_path=db_path,
+    )
+    return [r["d_date"] for r in rows]
+
+
+def run_evening(
+    date: Optional[str] = None,
+    db_path: Optional[str] = None,
+    fee_pct: float = config.FEE_PCT,
+    slippage_pct: float = config.SLIPPAGE_PCT,
+    starting_cash: float = config.STARTING_CASH,
+) -> Dict[str, Any]:
+    """
+    Evening execution engine (IST-aware, idempotent, with catch-up):
+    1. Resolves target_date using IST (Asia/Kolkata) when date is None.
+    2. Finds ALL pending decision dates <= target_date missing from portfolio_daily.
+    3. Settles each pending date chronologically if its price bars exist (stopping
+       without partial writes if a day's price bars are missing).
+    4. Returns the settlement summary for target_date (or last settled date if
+       catching up), including `settled_dates`.
+    """
+    today_str = date or today_ist()
+    db.init_db(db_path)
+
+    pending_dates = get_pending_decision_dates(today_str, db_path=db_path)
+    if not pending_dates and not is_trading_day(today_str):
+        logger.info(f"Evening execute skipped: {today_str} is not an active trading day.")
+        return {}
+
+    settled_results: List[Dict[str, Any]] = []
+    for pending_d in pending_dates:
+        res = _settle_single_date(
+            pending_d,
+            db_path=db_path,
+            fee_pct=fee_pct,
+            slippage_pct=slippage_pct,
+            starting_cash=starting_cash,
+        )
+        if res is None:
+            # Stop sequential catch-up if price bars for pending_d are missing
+            # so later dates don't settle with stale cash state.
+            if is_trading_day(pending_d):
+                break
+        else:
+            settled_results.append(res)
+
+    settled_dates = [r["date"] for r in settled_results]
+    for r in settled_results:
+        if r["date"] == today_str:
+            r["settled_dates"] = settled_dates
+            return r
+
+    # If today_str was already settled previously, return its existing snapshot idempotently
+    if is_trading_day(today_str):
+        existing_pf = db.fetch_one(
+            "SELECT * FROM portfolio_daily WHERE date = ?",
+            (today_str,),
+            db_path=db_path,
+        )
+        if existing_pf:
+            existing_res = _settle_single_date(
+                today_str,
+                db_path=db_path,
+                fee_pct=fee_pct,
+                slippage_pct=slippage_pct,
+                starting_cash=starting_cash,
+            )
+            if existing_res:
+                existing_res["settled_dates"] = settled_dates
+                return existing_res
+
+    if settled_results:
+        last_res = settled_results[-1]
+        last_res["settled_dates"] = settled_dates
+        return last_res
+
+    return {}
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Live Evening Execution Engine")
-    parser.add_argument("--date", type=str, default=None, help="Trading date in YYYY-MM-DD")
+    parser.add_argument("--date", type=str, default=None, help="Trading date in YYYY-MM-DD (IST)")
     args = parser.parse_args()
 
     res = run_evening(date=args.date)
     if res:
         mode = res.get("mode", config.get_mode_label(res["date"]))
         print(f"\n--- Evening Execution Summary ({res['date']} [{mode}]) ---")
+        if res.get("settled_dates"):
+            print(f"Settled Dates: {', '.join(res['settled_dates'])}")
         print(f"Total Portfolio Value: ₹{res['total_value']:,.2f} (Day PnL: ₹{res.get('day_pnl', 0.0):+,.2f})")
         print(f"Nifty Benchmark Value: ₹{res['nifty_value']:,.2f}")
         print(f"Executed Transactions: {len(res.get('transactions', []))}")

@@ -323,3 +323,142 @@ def test_replay_script_idempotent_and_labels_replay(isolated_live_db):
     assert config.get_mode_label(config.LIVE_START_DATE) == "live"
     labeled = label_replay_dates(pd.DataFrame({"date": ["2026-12-04", config.LIVE_START_DATE]}))
     assert list(labeled["mode"]) == ["replay", "live"]
+
+
+def test_nse_holidays_are_all_weekdays():
+    """Every date in config.NSE_HOLIDAYS must be a valid YYYY-MM-DD weekday (Mon-Fri)."""
+    from datetime import datetime
+
+    assert len(config.NSE_HOLIDAYS) > 0
+    for d_str in config.NSE_HOLIDAYS:
+        dt = datetime.strptime(d_str, "%Y-%m-%d")
+        assert dt.weekday() < 5, f"Holiday {d_str} falls on weekend ({dt.strftime('%A')})"
+        assert is_trading_day(d_str) is False
+
+
+def test_ist_date_handling_and_late_flag(isolated_live_db, monkeypatch):
+    """Verify IST trading dates, 09:15 IST late cutoff, and IST timestamps on decisions."""
+    from datetime import datetime, timezone
+    import agent.calendar as cal
+    import agent.decide as decide_mod
+
+    test_db, dates = isolated_live_db
+
+    # Late-night UTC (20:00 UTC) must resolve to the NEXT calendar day in IST (+05:30 = 01:30 IST)
+    late_utc_as_ist = datetime(2026, 12, 8, 20, 0, 0, tzinfo=timezone.utc).astimezone(cal.IST)
+    monkeypatch.setattr(cal, "now_ist", lambda: late_utc_as_ist)
+    assert cal.today_ist() == "2026-12-09"
+
+    # Boundary check at 09:15:00 IST
+    assert cal.is_late_decision("2026-12-08", datetime(2026, 12, 8, 9, 15, 0, tzinfo=cal.IST)) is False
+    assert cal.is_late_decision("2026-12-08", datetime(2026, 12, 8, 9, 15, 1, tzinfo=cal.IST)) is True
+    assert cal.is_late_decision("2026-12-08", datetime(2026, 12, 9, 1, 0, 0, tzinfo=cal.IST)) is True
+
+    # Add price rows for live dates >= config.LIVE_START_DATE (2026-12-07 and 2026-12-08)
+    conn = db.get_conn(test_db)
+    base_rows = pd.read_sql_query("SELECT * FROM prices WHERE date = ?", conn, params=(dates[-1],))
+    for live_d in ("2026-12-07", "2026-12-08"):
+        copy_df = base_rows.copy()
+        copy_df["date"] = live_d
+        copy_df.to_sql("prices", conn, if_exists="append", index=False)
+    conn.close()
+
+    # On-time live run at 09:00 IST on 2026-12-07 -> late = 0, IST created_at
+    monkeypatch.setattr(decide_mod, "today_ist", lambda: "2026-12-07")
+    monkeypatch.setattr(decide_mod, "now_ist", lambda: datetime(2026, 12, 7, 9, 0, 0, tzinfo=cal.IST))
+    run_morning(date=None, db_path=test_db, update_data=False)
+    rows_ontime = db.fetch_all(
+        "SELECT date, created_at, late FROM decisions WHERE date = ?", ("2026-12-07",), db_path=test_db
+    )
+    assert len(rows_ontime) > 0
+    assert all(r["late"] == 0 for r in rows_ontime)
+    assert all(r["created_at"].endswith("+05:30") for r in rows_ontime)
+
+    # Late live run at 09:30 IST on 2026-12-08 -> late = 1, IST created_at
+    monkeypatch.setattr(decide_mod, "today_ist", lambda: "2026-12-08")
+    monkeypatch.setattr(decide_mod, "now_ist", lambda: datetime(2026, 12, 8, 9, 30, 0, tzinfo=cal.IST))
+    run_morning(date=None, db_path=test_db, update_data=False)
+    rows_late = db.fetch_all(
+        "SELECT date, created_at, late FROM decisions WHERE date = ?", ("2026-12-08",), db_path=test_db
+    )
+    assert len(rows_late) > 0
+    assert all(r["late"] == 1 for r in rows_late)
+    assert all(r["created_at"].endswith("+05:30") for r in rows_late)
+
+
+def test_execute_catchup_settles_pending_days_idempotently(isolated_live_db):
+    """run_evening settles pending days sequentially once bars exist, and stays idempotent."""
+    from agent.execute import get_pending_decision_dates
+
+    test_db, dates = isolated_live_db
+    day1 = dates[-2]
+    day2 = dates[-1]
+    sym = config.NIFTY50_SYMBOLS[0]
+
+    for d in (day1, day2):
+        db.insert_row(
+            "decisions",
+            {
+                "date": d,
+                "symbol": sym,
+                "action": "BUY",
+                "tokens": 0.4,
+                "predicted_return": 0.005,
+                "rank_pct": 0.95,
+                "reasoning": "catchup test",
+                "model_version": "test_v1",
+                "features_json": "{}",
+                "reflection": "",
+                "late": 0,
+                "created_at": f"{d}T08:45:00+05:30",
+            },
+            db_path=test_db,
+        )
+
+    assert get_pending_decision_dates(day2, db_path=test_db) == [day1, day2]
+
+    # Remove day2 prices to simulate delayed market data on day2 while day1 is ready
+    conn = db.get_conn(test_db)
+    saved_day2_prices = pd.read_sql_query("SELECT * FROM prices WHERE date = ?", conn, params=(day2,))
+    conn.execute("DELETE FROM prices WHERE date = ?", (day2,))
+    conn.commit()
+    conn.close()
+
+    run_evening(date=day2, db_path=test_db)
+
+    daily_after_1 = db.fetch_all("SELECT date, total_value FROM portfolio_daily ORDER BY date", db_path=test_db)
+    tx_after_1 = db.fetch_all("SELECT date FROM transactions ORDER BY date", db_path=test_db)
+    dec1 = db.fetch_one("SELECT outcome, realized_pnl FROM decisions WHERE date = ?", (day1,), db_path=test_db)
+    dec2 = db.fetch_one("SELECT outcome, realized_pnl FROM decisions WHERE date = ?", (day2,), db_path=test_db)
+
+    assert [r["date"] for r in daily_after_1] == [day1]
+    assert [r["date"] for r in tx_after_1] == [day1]
+    assert dec1["outcome"] in ("WIN", "LOSS")
+    assert dec1["realized_pnl"] is not None
+    assert dec2["outcome"] is None
+    assert dec2["realized_pnl"] is None
+    assert get_pending_decision_dates(day2, db_path=test_db) == [day2]
+
+    # Restore day2 prices and run evening catch-up again
+    conn = db.get_conn(test_db)
+    saved_day2_prices.to_sql("prices", conn, if_exists="append", index=False)
+    conn.close()
+
+    run_evening(date=day2, db_path=test_db)
+
+    daily_after_2 = db.fetch_all("SELECT date, total_value FROM portfolio_daily ORDER BY date", db_path=test_db)
+    tx_after_2 = db.fetch_all("SELECT date FROM transactions ORDER BY date", db_path=test_db)
+    dec2_settled = db.fetch_one("SELECT outcome, realized_pnl FROM decisions WHERE date = ?", (day2,), db_path=test_db)
+
+    assert [r["date"] for r in daily_after_2] == [day1, day2]
+    assert [r["date"] for r in tx_after_2] == [day1, day2]
+    assert dec2_settled["outcome"] in ("WIN", "LOSS")
+    assert dec2_settled["realized_pnl"] is not None
+    assert get_pending_decision_dates(day2, db_path=test_db) == []
+
+    # Re-running must be strictly idempotent
+    run_evening(date=day2, db_path=test_db)
+    daily_after_3 = db.fetch_all("SELECT date, total_value FROM portfolio_daily ORDER BY date", db_path=test_db)
+    tx_after_3 = db.fetch_all("SELECT date FROM transactions ORDER BY date", db_path=test_db)
+    assert daily_after_3 == daily_after_2
+    assert tx_after_3 == tx_after_2

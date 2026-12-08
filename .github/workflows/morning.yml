@@ -2,8 +2,8 @@ name: Morning Decision Engine
 
 on:
   schedule:
-    # 9:00 IST = 03:30 UTC, Monday through Friday
-    - cron: '30 3 * * 1-5'
+    # 08:47 IST = 03:17 UTC, Monday through Friday (off-peak minute)
+    - cron: '17 3 * * 1-5'
   workflow_dispatch:
 
 permissions:

@@ -9,7 +9,7 @@ from scipy.stats import spearmanr
 
 import config
 import db
-from agent.calendar import is_trading_day
+from agent.calendar import is_trading_day, now_ist, today_ist
 from agent.decide import build_morning_features, get_model, get_previous_trading_day
 
 logging.basicConfig(
@@ -37,7 +37,7 @@ def run_review(
     7. Stores metrics into model_health table.
     8. Writes a plain-text daily summary to daily_log table.
     """
-    today_str = date or datetime.now().strftime("%Y-%m-%d")
+    today_str = date or today_ist()
 
     if not is_trading_day(today_str):
         logger.info(f"Review skipped: {today_str} is not an active trading day.")
@@ -182,7 +182,7 @@ def run_review(
         f"Decisions: [{', '.join(actions_taken)}]"
     )
 
-    now_iso = datetime.now().isoformat()
+    now_iso = now_ist().isoformat()
     conn = db.get_conn(db_path)
     try:
         with conn:

@@ -10,7 +10,7 @@ import pandas as pd
 
 import config
 import db
-from agent.calendar import is_trading_day
+from agent.calendar import is_late_decision, is_trading_day, now_ist, today_ist
 from features.builder import add_cross_sectional_features, build_features, load_symbol_prices
 from ingest.fetcher import update_latest
 
@@ -190,7 +190,7 @@ def run_morning(
     6. Scores stocks, applies regime filter & cost-aware threshold.
     7. Records BUY picks or NO_TRADE decision into the 'decisions' table.
     """
-    today_str = date or datetime.now().strftime("%Y-%m-%d")
+    today_str = date or today_ist()
 
     # 1. Calendar check
     if not is_trading_day(today_str):
@@ -261,7 +261,11 @@ def run_morning(
     nifty_bad = not regime_info.get("nifty_above_50d", True)
 
     decisions_to_insert = []
-    now_iso = datetime.now().isoformat()
+    now_dt = now_ist()
+    now_iso = now_dt.isoformat()
+    is_late = 1 if (today_str >= config.LIVE_START_DATE and is_late_decision(today_str, now_dt)) else 0
+    if is_late:
+        logger.warning(f"Decision for {today_str} is running LATE at {now_iso} (after 09:15 IST).")
 
     # Check regime filter
     if vix_bad or nifty_bad:
@@ -282,6 +286,7 @@ def run_morning(
             "model_version": model_version,
             "features_json": json.dumps(regime_info),
             "reflection": "",
+            "late": is_late,
             "created_at": now_iso,
         }
         dec_id = db.insert_row("decisions", dec_row, db_path=db_path)
@@ -308,6 +313,7 @@ def run_morning(
             "model_version": model_version,
             "features_json": json.dumps({"max_pred": max_pred, "threshold": cost_aware_threshold}),
             "reflection": "",
+            "late": is_late,
             "created_at": now_iso,
         }
         dec_id = db.insert_row("decisions", dec_row, db_path=db_path)
@@ -357,6 +363,7 @@ def run_morning(
             "model_version": model_version,
             "features_json": json.dumps(feat_dict),
             "reflection": "",
+            "late": is_late,
             "created_at": now_iso,
         }
         dec_id = db.insert_row("decisions", dec_row, db_path=db_path)
@@ -374,7 +381,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     results = run_morning(date=args.date, model_name=args.model, update_data=not args.no_update)
-    target_d = args.date or datetime.now().strftime("%Y-%m-%d")
+    target_d = args.date or today_ist()
     mode = config.get_mode_label(target_d)
     print(f"\n--- Morning Decisions ({target_d} [{mode}]) ---")
     if not results:

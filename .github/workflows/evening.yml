@@ -2,8 +2,8 @@ name: Evening Execution & Evaluation Engine
 
 on:
   schedule:
-    # 15:45 IST = 10:15 UTC, Monday through Friday
-    - cron: '15 10 * * 1-5'
+    # 16:17 IST = 10:47 UTC, Monday through Friday (off-peak minute)
+    - cron: '47 10 * * 1-5'
   workflow_dispatch:
 
 permissions:

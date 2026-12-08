@@ -98,7 +98,7 @@ def load_decisions(db_path: Optional[str] = None) -> pd.DataFrame:
     expected = [
         "id", "date", "symbol", "action", "tokens", "predicted_return",
         "rank_pct", "reasoning", "model_version", "features_json",
-        "reflection", "outcome", "realized_pnl", "realized_ret", "created_at",
+        "reflection", "outcome", "realized_pnl", "realized_ret", "late", "created_at",
     ]
     df = _safe_query(
         "decisions",
@@ -109,6 +109,8 @@ def load_decisions(db_path: Optional[str] = None) -> pd.DataFrame:
     for col in ("outcome", "realized_pnl", "realized_ret"):
         if col not in df.columns:
             df[col] = pd.Series(dtype="object")
+    if "late" not in df.columns:
+        df["late"] = 0
     return label_replay_dates(df)
 
 

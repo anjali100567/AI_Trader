@@ -86,20 +86,25 @@ MAX_POSITIONS = 3
 # Database Configuration
 DB_PATH = str(BASE_DIR / "data" / "trader.db")
 
-# NSE Holidays (editable list of YYYY-MM-DD dates)
+# NSE Equity Segment Trading Holidays — Year: 2026
+# Source: NSE Circular NSE/CMTR/71775 (Ref. 172/2025, Dec 12, 2025) &
+# nseindia.com (Market Timings & Holidays), plus Maharashtra Municipal Election circular (Jan 15, 2026).
+# Excludes weekend holidays (Feb 15 Mahashivratri, Mar 21 Id-Ul-Fitr, Aug 15 Independence Day, Nov 08 Diwali Laxmi Pujan).
 NSE_HOLIDAYS = [
-    # 2024
-    "2024-01-22", "2024-01-26", "2024-03-08", "2024-03-25", "2024-03-29",
-    "2024-04-11", "2024-04-17", "2024-05-01", "2024-05-20", "2024-06-17",
-    "2024-07-17", "2024-08-15", "2024-10-02", "2024-11-01", "2024-11-15",
-    "2024-12-25",
-    # 2025
-    "2025-01-26", "2025-02-26", "2025-03-14", "2025-03-31", "2025-04-10",
-    "2025-04-14", "2025-04-18", "2025-05-01", "2025-06-07", "2025-08-15",
-    "2025-08-27", "2025-10-02", "2025-10-21", "2025-10-22", "2025-11-05",
-    "2025-12-25",
-    # 2026
-    "2026-01-26", "2026-03-03", "2026-03-20", "2026-03-30", "2026-04-03",
-    "2026-04-14", "2026-05-01", "2026-05-27", "2026-06-17", "2026-08-15",
-    "2026-08-28", "2026-10-02", "2026-10-20", "2026-11-10", "2026-12-25"
+    "2026-01-15",  # Thursday — Municipal Corporation Election (Maharashtra)
+    "2026-01-26",  # Monday   — Republic Day
+    "2026-03-03",  # Tuesday  — Holi
+    "2026-03-26",  # Thursday — Shri Ram Navami
+    "2026-03-31",  # Tuesday  — Shri Mahavir Jayanti
+    "2026-04-03",  # Friday   — Good Friday
+    "2026-04-14",  # Tuesday  — Dr. Baba Saheb Ambedkar Jayanti
+    "2026-05-01",  # Friday   — Maharashtra Day
+    "2026-05-28",  # Thursday — Bakri Id
+    "2026-06-26",  # Friday   — Muharram
+    "2026-09-14",  # Monday   — Ganesh Chaturthi
+    "2026-10-02",  # Friday   — Mahatma Gandhi Jayanti
+    "2026-10-20",  # Tuesday  — Dussehra
+    "2026-11-10",  # Tuesday  — Diwali-Balipratipada
+    "2026-11-24",  # Tuesday  — Prakash Gurpurb Sri Guru Nanak Dev
+    "2026-12-25",  # Friday   — Christmas
 ]

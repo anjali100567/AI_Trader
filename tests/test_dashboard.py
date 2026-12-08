@@ -108,6 +108,7 @@ def test_dashboard_reads_outcome_columns_from_db(tmp_path):
             "outcome": "WIN",
             "realized_pnl": 250.5,
             "realized_ret": 0.0062,
+            "late": 1,
             "created_at": "2026-12-03T09:00:00",
         },
         db_path=test_db,
@@ -133,5 +134,8 @@ def test_dashboard_reads_outcome_columns_from_db(tmp_path):
     txs = load_transactions(test_db)
     assert decs.iloc[0]["outcome"] == "WIN"
     assert decs.iloc[0]["realized_pnl"] == 250.5
+    assert decs.iloc[0]["realized_ret"] == 0.0062
+    assert decs.iloc[0]["late"] == 1
+    assert txs.iloc[0]["outcome"] == "WIN"
     assert decs.iloc[0]["realized_ret"] == 0.0062
     assert txs.iloc[0]["outcome"] == "WIN"
