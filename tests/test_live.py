@@ -191,9 +191,12 @@ def test_pnl_matches_hand_calculated_example_with_fees(isolated_live_db):
     assert np.isclose(actual_tx["pnl"], expected_pnl, rtol=1e-5)
     assert np.isclose(actual_tx["pnl_pct"], expected_pnl_pct, rtol=1e-5)
 
-    # Check decision reflection updated with WIN/LOSS
+    # Check decision updated with outcome, realized_pnl, and realized_ret columns
     saved_dec = db.fetch_one("SELECT * FROM decisions WHERE id = ?", (dec_id,), db_path=test_db)
-    assert "outcome=WIN" in saved_dec["reflection"]
+    assert saved_dec["outcome"] == "WIN"
+    assert np.isclose(saved_dec["realized_pnl"], expected_pnl, rtol=1e-5)
+    assert np.isclose(saved_dec["realized_ret"], expected_pnl_pct, rtol=1e-5)
+    assert saved_dec["reflection"] == ""
 
 def test_decisions_only_use_data_up_to_previous_close(isolated_live_db):
     """

@@ -73,3 +73,20 @@ Execute the test suite using pytest:
 ```bash
 pytest -v
 ```
+
+## Dashboard & Deploying on Streamlit Community Cloud
+
+### Local Run
+Run the read-only multipage dashboard locally from the repository root:
+```bash
+streamlit run dashboard/app.py
+```
+Then open `http://localhost:8501` in your browser.
+
+### Deploying on Streamlit Community Cloud
+1. Push your repository (including `data/trader.db`, `models/champion.json`, and `models/artifacts/*.joblib`) to GitHub.
+2. Go to [share.streamlit.io](https://share.streamlit.io) and click **New app**.
+3. Select your repository and branch (`main`).
+4. Set **Main file path** to `dashboard/app.py`.
+5. Under **Advanced settings** (or if specifying a separate requirements file), point dependencies to `dashboard/requirements.txt` (which contains only the packages needed by the dashboard).
+6. Click **Deploy**. The app opens `data/trader.db` strictly in read-only mode (`mode=ro`) with a 5-minute query cache (`ttl=300`), so scheduled GitHub Actions commits to `main` automatically refresh the dashboard within 5 minutes without write locks or conflicts.

@@ -294,16 +294,17 @@ def run_evening(
             tx_row["id"] = tx_id
             transactions_created.append(tx_row)
 
+            # Update decision with structured outcome, realized_pnl, and realized_ret
             conn = db.get_conn(db_path)
             try:
                 with conn:
                     conn.execute(
                         """
                         UPDATE decisions
-                        SET reflection = ?
+                        SET outcome = ?, realized_pnl = ?, realized_ret = ?
                         WHERE id = ?
                         """,
-                        (f"outcome={outcome}, realized_pnl={trade_pnl:.2f}, ret={trade_pnl_pct:.2%}", dec_id),
+                        (outcome, trade_pnl, trade_pnl_pct, dec_id),
                     )
             finally:
                 conn.close()

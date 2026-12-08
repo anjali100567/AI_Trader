@@ -1,7 +1,12 @@
+import re
 import sqlite3
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 import config
+
+_REFLECTION_OUTCOME_RE = re.compile(
+    r"^\s*outcome=(WIN|LOSS)\s*,\s*realized_pnl=([-+]?\d+(?:\.\d+)?)\s*,\s*ret=([-+]?\d+(?:\.\d+)?)%\s*$"
+)
 
 def get_conn(db_path: Optional[str] = None) -> sqlite3.Connection:
     """
@@ -48,6 +53,9 @@ def init_db(db_path: Optional[str] = None) -> None:
                     model_version TEXT,
                     features_json TEXT,
                     reflection TEXT,
+                    outcome TEXT,
+                    realized_pnl REAL,
+                    realized_ret REAL,
                     created_at TEXT
                 );
 
@@ -113,6 +121,37 @@ def init_db(db_path: Optional[str] = None) -> None:
             columns = [col["name"] for col in cur.fetchall()]
             if "confidence" in columns and "rank_pct" not in columns:
                 conn.execute("ALTER TABLE decisions RENAME COLUMN confidence TO rank_pct;")
+
+            # Safe migration: add outcome, realized_pnl, realized_ret columns if missing
+            if "outcome" not in columns:
+                conn.execute("ALTER TABLE decisions ADD COLUMN outcome TEXT;")
+            if "realized_pnl" not in columns:
+                conn.execute("ALTER TABLE decisions ADD COLUMN realized_pnl REAL;")
+            if "realized_ret" not in columns:
+                conn.execute("ALTER TABLE decisions ADD COLUMN realized_ret REAL;")
+
+            # Migrate structured "outcome=..., realized_pnl=..., ret=..." strings from reflection
+            rows = conn.execute(
+                "SELECT id, reflection, outcome, realized_pnl, realized_ret FROM decisions "
+                "WHERE reflection IS NOT NULL AND reflection != ''"
+            ).fetchall()
+            for r in rows:
+                match = _REFLECTION_OUTCOME_RE.match(r["reflection"])
+                if match:
+                    outcome_val = match.group(1)
+                    pnl_val = float(match.group(2))
+                    ret_val = float(match.group(3)) / 100.0
+                    conn.execute(
+                        """
+                        UPDATE decisions
+                        SET outcome = COALESCE(outcome, ?),
+                            realized_pnl = COALESCE(realized_pnl, ?),
+                            realized_ret = COALESCE(realized_ret, ?),
+                            reflection = ''
+                        WHERE id = ?
+                        """,
+                        (outcome_val, pnl_val, ret_val, r["id"]),
+                    )
     finally:
         conn.close()
 

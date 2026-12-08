@@ -148,3 +148,73 @@ def test_migrate_confidence_to_rank_pct_preserves_data(temp_db):
     assert row is not None
     assert row["rank_pct"] == 0.92
     assert row["reasoning"] == "Legacy row"
+
+
+def test_migrate_reflection_outcome_columns_idempotent(temp_db):
+    """
+    Verify safe idempotent migration of outcome, realized_pnl, realized_ret
+    from structured reflection strings into real columns, clearing reflection.
+    """
+    conn = db.get_conn(temp_db)
+    with conn:
+        conn.execute("""
+            CREATE TABLE decisions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                date TEXT,
+                symbol TEXT,
+                action TEXT,
+                tokens REAL,
+                predicted_return REAL,
+                rank_pct REAL,
+                reasoning TEXT,
+                model_version TEXT,
+                features_json TEXT,
+                reflection TEXT,
+                created_at TEXT
+            );
+        """)
+        conn.executemany(
+            """
+            INSERT INTO decisions (date, symbol, action, tokens, predicted_return, rank_pct, reasoning, reflection)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                ("2026-11-03", "SHRIRAMFIN.NS", "BUY", 0.4, 0.0048, 0.96, "pred +0.48%", "outcome=WIN, realized_pnl=19.21, ret=0.05%"),
+                ("2026-12-03", "TATASTEEL.NS", "BUY", 0.4, 0.0035, 0.98, "pred +0.35%", "outcome=LOSS, realized_pnl=-208.92, ret=-0.52%"),
+                ("2026-12-04", "CASH", "NO_TRADE", 0.0, 0.0020, 0.0, "below threshold", ""),
+                ("2026-12-05", "INFY.NS", "BUY", 0.4, 0.0050, 0.90, "manual", "GenAI note preserved"),
+            ],
+        )
+    conn.close()
+
+    # Run init_db twice (idempotency check)
+    db.init_db(temp_db)
+    db.init_db(temp_db)
+
+    conn = db.get_conn(temp_db)
+    cols = [r["name"] for r in conn.execute("PRAGMA table_info(decisions)").fetchall()]
+    rows = {r["symbol"]: dict(r) for r in conn.execute("SELECT * FROM decisions").fetchall()}
+    conn.close()
+
+    assert {"outcome", "realized_pnl", "realized_ret"}.issubset(set(cols))
+
+    win_row = rows["SHRIRAMFIN.NS"]
+    assert win_row["outcome"] == "WIN"
+    assert abs(win_row["realized_pnl"] - 19.21) < 1e-6
+    assert abs(win_row["realized_ret"] - 0.0005) < 1e-6
+    assert win_row["reflection"] == ""
+
+    loss_row = rows["TATASTEEL.NS"]
+    assert loss_row["outcome"] == "LOSS"
+    assert abs(loss_row["realized_pnl"] - (-208.92)) < 1e-6
+    assert abs(loss_row["realized_ret"] - (-0.0052)) < 1e-6
+    assert loss_row["reflection"] == ""
+
+    cash_row = rows["CASH"]
+    assert cash_row["outcome"] is None
+    assert cash_row["realized_pnl"] is None
+    assert cash_row["realized_ret"] is None
+
+    note_row = rows["INFY.NS"]
+    assert note_row["outcome"] is None
+    assert note_row["reflection"] == "GenAI note preserved"
